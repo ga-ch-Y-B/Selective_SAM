@@ -13,6 +13,7 @@ from .gate_roi import roi_input
 from .gate_sam import sam_box_feature_tensor
 from .label_generation import load_adapter, sha256, source_sha256
 from .samples import adapter_depth
+from .zoom import box_agreement, place_box_mask, zoom_window
 
 
 class SelectivePredictorBaseline:
@@ -56,7 +57,32 @@ class SelectivePredictorBaseline:
         gate.eval()
         self.gate_config, self.policy, self.gate = gate_config, policy, gate
 
+    def _select_zoom(self, rgb, depth, valid, box, original, window):
+        x, y, right, bottom = window
+        h, w = rgb.shape[:2]
+        best, origin = original, (0, 0)
+        if window != (0, 0, w, h):
+            score = box_agreement(original["mask"], box)
+            if score < 1:
+                view = np.s_[y:bottom, x:right]
+                local_box = np.asarray(box) - [x, y, x, y]
+                local = self._predict_view(rgb[view], depth[view] if depth is not None else None,
+                                           valid[view] if valid is not None else None, local_box, "selective")
+                if box_agreement(local["mask"], local_box) > score:
+                    best, origin = local, (x, y)
+        return {**best, "mask": place_box_mask(best["mask"], box, (h, w), origin),
+                "mode": "selective_zoom", "zoom_selected": best is not original}
+
     def predict(self, rgb, depth, valid, box, mode="selective"):
+        if mode != "selective_zoom":
+            return self._predict_view(rgb, depth, valid, box, mode)
+        window = zoom_window(box, rgb.shape[:2])
+        original = self._predict_view(rgb, depth, valid, box, "selective")
+        if depth is None or valid is None or not valid.any():
+            depth, valid = None, None
+        return self._select_zoom(rgb, depth, valid, box, original, window)
+
+    def _predict_view(self, rgb, depth, valid, box, mode, features=None):
         if mode not in ("baseline", "fusion", "selective"):
             raise ValueError(mode)
         if rgb.dtype != np.uint8 or rgb.ndim != 3 or rgb.shape[2] != 3:
@@ -71,7 +97,8 @@ class SelectivePredictorBaseline:
         use_adapter = False
         prompt = np.asarray([box], dtype=np.float32)
         with torch.inference_mode():
-            features = self.model.encode_rgb(rgb)
+            if features is None:
+                features = self.model.encode_rgb(rgb)
             forced_on = available and (mode == "fusion" or
                                         (mode == "selective" and self.policy["mode"] == "on"))
             baseline_logits = None

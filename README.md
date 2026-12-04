@@ -55,7 +55,34 @@ python -m selective_sam.infer \
   --box 100 80 400 350 --mode selective --output results/prediction.png
 ```
 
-`--mode`는 `baseline`, `fusion`, `selective` 중 하나입니다. 배정된 손상 test 입력을 재현할 때는 manifest 생성 후 `--split test --index 0 --target-index 0 --damaged`를 사용합니다.
+`--mode`는 `baseline`, `fusion`, `selective`, `selective_zoom` 중 하나입니다. 배정된 손상 test 입력을 재현할 때는 manifest 생성 후 `--split test --index 0 --target-index 0 --damaged`를 사용합니다.
+
+### 작은 대상 확대 추론
+
+`--mode selective_zoom`은 대상 전체를 감싸는 박스를 입력받습니다. 먼저 기존 선택기로 전체 프레임을 분할합니다. 박스 너비와 높이가 각각 화면 너비와 높이의 25% 미만이면 박스 주변의 RGB·깊이·유효 픽셀 지도를 함께 잘라 최대 4배 확대해 같은 모델로 분할합니다. 전체 프레임 예측의 외접 사각형이 입력 박스와 이미 일치하면 확대 추론을 생략합니다.
+
+두 예측의 외접 사각형을 각각 입력 박스와 비교해 사각형 IoU가 높은 예측을 채택합니다. 동점이면 전체 프레임 예측을 사용합니다. 최종 마스크는 원본 좌표로 돌려놓고 입력 박스 밖의 픽셀을 지웁니다. 박스가 실제 대상 일부를 잘라내면 해당 부분도 결과에서 빠지므로, 이런 입력에는 기존 `selective` 모드를 사용할 수 있습니다. 작은 대상은 RGB 인코딩이 최대 한 번 추가됩니다.
+
+```bash
+python -m selective_sam.infer --rgb path/to/rgb.png --depth path/to/depth.png --box 100 80 180 150 --mode selective_zoom
+python -m selective_sam.evaluate_zoom --split val --limit 96
+python -m selective_sam.evaluate_zoom --split test
+```
+
+비교 스크립트는 같은 대상과 깊이 손상 시드에 대해 기존 선택기, 기존 마스크의 박스 밖 픽셀만 제거한 결과, 확대 후보까지 비교한 결과의 IoU를 계산합니다. 대상별 기록은 `results/zoom_<split>_<이미지 수>.csv`에 저장됩니다. `--limit`을 지정하면 이미지 ID 해시 순으로 앞에서부터 선택합니다.
+
+공식 validation에서 해시 순으로 뽑은 96장으로 방식을 정한 뒤, 공식 test 1,897장의 5,691개 대상에 적용했습니다. 아래 수치는 배포 가중치를 사용해 같은 실행에서 측정한 대상별 평균 IoU입니다.
+
+| Test 깊이 | 기존 선택기 | 박스 밖만 제거 | 확대 후보 비교 + 박스 밖 제거 |
+|---|---:|---:|---:|
+| 원본 | 0.7962 | 0.7988 | **0.8063** |
+| 손상 | 0.7823 | 0.7848 | **0.7877** |
+
+확대 대상에 해당하는 작은 박스 1,837개에서 원본 깊이의 평균 IoU는 0.7417에서 0.7700으로, 손상 깊이에서는 0.7382에서 0.7523으로 올랐습니다. 전체 5,691개 중 기존보다 IoU가 낮아진 대상은 원본 깊이 310개, 손상 깊이 366개였습니다.
+
+RTX 4070 Ti SUPER에서 테스트 이미지 32장의 원본 깊이와 박스 96개를 사용해 단일 박스 추론 시간을 측정했습니다. 워밍업 후 모델·파일 로딩을 제외한 평균은 기존 선택기 73.8 ms, 확대 후보 비교 91.6 ms였습니다. 측정 환경은 Python 3.12.10, PyTorch 2.12.0+cu126, FP32입니다.
+
+![검증 예시. 화면 왼쪽의 장벽을 확대한 결과, 기존 마스크가 놓친 중앙 영역을 복원해 IoU가 0.570에서 0.867로 상승했습니다.](assets/examples/zoom_validation.png)
 
 ## 학습
 
