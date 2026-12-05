@@ -19,13 +19,18 @@ from .zoom import box_agreement, place_box_mask, zoom_window
 class SelectivePredictorBaseline:
     def __init__(self, config_path="configs/final.yaml", gate_config_path="configs/gate_baseline.yaml",
                  adapter_path="checkpoints/adapter_best.pt", gate_path="checkpoints/gate_best.pt",
-                 policy_path="checkpoints/selection_policy.json"):
+                 policy_path="checkpoints/selection_policy.json", gate_dir=None):
         self.config = yaml.safe_load(Path(config_path).read_text())
         self.model = load_adapter(self.config, Path(adapter_path))
         self.gate_config_path = Path(gate_config_path)
         self.adapter_path = Path(adapter_path)
         self.gate_path = Path(gate_path)
         self.policy_path = Path(policy_path)
+        if gate_dir is not None:
+            directory = Path(gate_dir)
+            self.gate_config_path = directory / "gate_config.yaml"
+            self.gate_path = directory / "gate_best.pt"
+            self.policy_path = directory / "selection_policy.json"
         self.gate_config = None
         self.policy = None
         self.gate = None
@@ -42,6 +47,8 @@ class SelectivePredictorBaseline:
         if saved["gate_baseline_source_sha256"] != gate_source_sha:
             raise ValueError("Baseline-hint gate source changed since training")
         policy = json.loads(self.policy_path.read_text())
+        if "gate_sha256" in policy and policy["gate_sha256"] != sha256(self.gate_path):
+            raise ValueError("Gate weights do not match the selection policy")
         adapter_hash = sha256(self.adapter_path)
         if (saved["adapter_sha256"] != adapter_hash or
                 policy["adapter_sha256"] != adapter_hash or

@@ -99,3 +99,36 @@ python -m selective_sam.evaluate
 ```
 
 Adapter를 다시 학습하면 해당 checkpoint로 선택기 라벨·가중치·정책도 다시 생성해야 합니다. 배포 가중치의 SHA256은 adapter `b7d437c3383dcd8e872895eb10d2847e4524a9da2ce3ff3001dd92bd22dbe82b`, 선택기 `e66a376b8570a198e540305e6efd1eef744e5b24c38718290e4a34cd9ee1df4a`입니다.
+
+### IoU 차이를 반영하는 선택기
+
+대상별로 RGB 마스크와 깊이 융합 마스크의 IoU 차이 절댓값을 구하고, 이를 학습셋의 평균 절댓값으로 나눈 값을 `r`로 둡니다. ON/OFF 정답과 추론 구조는 기존 선택기와 같습니다. BCE 손실에서 `none`은 모든 대상의 가중치가 1, `abs_iou_gap`은 `r`, `mixed_iou_gap`은 `(1 + r) / 2`입니다. 큰 이득을 놓치는 경우와 깊이를 켜서 크게 손해 보는 경우를 같은 기준으로 반영합니다.
+
+배포된 SAM과 어댑터를 준비하고 위의 manifest 및 라벨 생성 단계를 실행한 뒤 다음 세 명령으로 비교할 수 있습니다. 각 실험의 가중치·임계값·설정은 `runs/gate_<방식>/`에 저장됩니다. 세 실험은 같은 초기화와 미니배치 순서를 사용하고, 각 실험의 체크포인트와 임계값은 손상 깊이 validation의 대상별 평균 IoU로 결정합니다.
+
+```bash
+python -m selective_sam.train_gate_baseline --sample-weight none
+python -m selective_sam.train_gate_baseline --sample-weight abs_iou_gap
+python -m selective_sam.train_gate_baseline --sample-weight mixed_iou_gap
+```
+
+공식 train 3,983장에서 학습한 뒤 공식 validation 2,005장의 손상 깊이로 선택했습니다. 평균 IoU는 무가중 대조군 0.8330, 혼합 가중치 0.8341, 절대 차이 가중치 0.8344였습니다. 최종 선택기는 `abs_iou_gap`의 7번째 epoch이고 깊이 융합 임계값은 약 0.90입니다.
+
+아래는 확대를 끄고 공식 test 1,897장의 동일한 대상 5,691개를 깊이 조건별로 비교한 결과입니다. 큰 오판은 RGB와 융합 중 더 좋은 마스크를 골랐을 때보다 실제 선택의 IoU가 0.10 넘게 낮은 경우입니다.
+
+| 선택기 | 원본 깊이 평균 IoU | 손상 깊이 평균 IoU | 원본 깊이 큰 오판 | 손상 깊이 큰 오판 |
+|---|---:|---:|---:|---:|
+| 기존 배포본 | 0.7962 | 0.7823 | 296 | 324 |
+| 동일 초기값으로 재학습한 무가중 대조군 | 0.7963 | 0.7819 | 309 | 330 |
+| IoU 절대 차이 가중치 | **0.7987** | **0.7842** | **264** | **306** |
+
+같은 초기값의 대조군 대비 평균 IoU 상승 폭은 원본 깊이에서 0.24%p, 손상 깊이에서 0.23%p였습니다. 테스트 장면 188개를 짝지어 10,000회 복원추출한 95% 구간은 각각 [0.08, 0.41]%p와 [0.07, 0.40]%p입니다. 이 구간은 한 번 학습한 모델들의 테스트 장면 변동을 나타냅니다.
+
+`checkpoints/iou_weighted/`에 최종 선택기의 가중치, 설정, 임계값이 들어 있습니다. 배포된 SAM과 깊이 어댑터를 준비하면 다음 명령으로 추론하거나 결과를 재현할 수 있습니다.
+
+```bash
+python -m selective_sam.infer --split test --index 0 --target-index 1 --damaged --mode selective --gate-dir checkpoints/iou_weighted --output results/iou_weighted/example.png
+python -m selective_sam.evaluate --split test --gate-dir checkpoints/iou_weighted
+```
+
+확대 모드와의 결합은 이전과 동일한 validation 96장·288개 대상에서 확인했습니다. 확대 모드에서 기존 선택기를 새 선택기로 교체하면 원본 깊이 IoU는 0.8605에서 0.8592로, 손상 깊이 IoU는 0.8426에서 0.8441로 바뀌었습니다. 이 표본 비교는 `python -m selective_sam.evaluate_zoom --split val --limit 96 --gate-dir checkpoints/iou_weighted`로 재현할 수 있습니다.

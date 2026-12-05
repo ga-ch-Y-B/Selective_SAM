@@ -52,6 +52,7 @@ def main():
     parser.add_argument("--split", choices=("val", "test"), default="val")
     parser.add_argument("--limit", type=int, help="Evaluate a fixed hash-ordered sample of images")
     parser.add_argument("--config", default="configs/final.yaml")
+    parser.add_argument("--gate-dir", type=Path, help="Compare zoom using a trained gate bundle")
     args = parser.parse_args()
     if args.limit is not None and args.limit <= 0:
         parser.error("--limit must be positive")
@@ -68,7 +69,7 @@ def main():
     rows = rows[:args.limit]
     if not rows:
         raise ValueError("Empty evaluation split")
-    predictor = SelectivePredictorBaseline(config_path=args.config)
+    predictor = SelectivePredictorBaseline(config_path=args.config, gate_dir=args.gate_dir)
     records = []
     for i, row in enumerate(rows, 1):
         if "targets" not in row:
@@ -80,8 +81,11 @@ def main():
         records.extend(compare_image(predictor, row, root))
         if i % 25 == 0:
             print(f"{args.split} {i}/{len(rows)}", flush=True)
-    path = Path("results") / f"zoom_{args.split}_{len(rows)}.csv"
-    path.parent.mkdir(exist_ok=True)
+    directory = Path("results")
+    if args.gate_dir is not None:
+        directory = directory / args.gate_dir.name
+    path = directory / f"zoom_{args.split}_{len(rows)}.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=records[0])
         writer.writeheader()

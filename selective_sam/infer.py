@@ -30,6 +30,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/final.yaml")
     parser.add_argument("--gate-config", default="configs/gate_baseline.yaml")
+    parser.add_argument("--gate-dir", help="Directory containing gate weights, config and policy")
     parser.add_argument("--split", choices=("adapter_train", "gate_train", "val", "test"))
     parser.add_argument("--index", type=int, default=0)
     parser.add_argument("--target-index", type=int, default=0)
@@ -61,7 +62,7 @@ def main():
     if args.damaged:
         depth, valid, input_condition = assigned_manifest_damage(depth, valid, row)
     predictor = SelectivePredictorBaseline(
-        config_path=args.config, gate_config_path=args.gate_config)
+        config_path=args.config, gate_config_path=args.gate_config, gate_dir=args.gate_dir)
     result = predictor.predict(rgb, depth, valid, box, args.mode)
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(result["mask"] * 255).save(args.output)
