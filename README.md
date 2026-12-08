@@ -4,6 +4,25 @@
 
 DeLiVER 전방 RGB와 원시 depth를 사용해 box prompt 대상 분할을 수행합니다. SAM은 고정하고 depth adapter만 학습한 뒤, 선택기가 입력마다 융합 여부를 결정합니다.
 
+## 팀 공유 · 이번에 적용한 두 가지 개선
+
+DeLiVER 공식 테스트 1,897장의 같은 물체 5,691개에서 **작은 대상 확대와 IoU 차이 가중 선택기를 함께 사용하자 평균 IoU가 0.7893에서 0.7991로 올랐습니다(+0.985%p)**. 원본 깊이와 합성 손상 깊이에 각각 50%를 배정한 결과입니다. 확대만 적용하면 +0.774%p, 새 선택기만 적용하면 +0.220%p였습니다.
+
+| 변경 | 효과와 장점 | 한계와 다음 확인 사항 |
+|---|---|---|
+| 작은 대상은 전체 화면과 확대 화면에서 각각 분할하고 입력 박스에 더 잘 맞는 결과를 사용합니다. 마지막에 박스 밖 픽셀을 제거합니다. | 확대 대상 1,837개의 원본 깊이 평균 IoU가 0.7417에서 0.7700으로 올랐습니다. 재학습 없이 작은 물체의 누락을 줄인 사례가 있습니다. | 확대 모드에서 박스당 평균 추론 시간이 73.8 ms에서 91.6 ms로 늘었습니다(기존 선택기, RTX 4070 Ti SUPER, 96개 박스). 물체 일부가 박스 밖에 있으면 그 부분도 잘리므로, 실제 사용자나 검출기가 만든 박스에서 정확도와 지연 시간을 확인해야 합니다. |
+| RGB 단독과 깊이 융합의 정답 마스크 IoU 차이가 큰 학습 사례에 더 큰 가중치를 줍니다. | 추론 때 선택기 구조나 호출 횟수는 같습니다. 확대를 끈 비교에서 IoU를 0.10 넘게 잃는 선택이 기존 배포본 대비 원본 깊이 296→264건, 손상 깊이 324→306건으로 줄었습니다. | 확대가 이미 켜져 있을 때 추가 이득은 +0.211%p였고 동시 95% 구간은 −0.055~+0.477%p였습니다. 여러 학습 시드와 실제 센서 손상에서도 이득이 반복되는지 확인해야 합니다. |
+
+두 기능을 함께 쓴 설정의 평균이 가장 높았고, 기존 모델 대비 개선의 동시 95% 구간은 +0.630~+1.341%p입니다. 두 단독 개선량을 더한 값과 조합의 실제 개선량은 거의 같았습니다. [네 설정의 조건별 결과와 비교 방법](#확대와-선택기의-결합-효과--공식-테스트)
+
+**코드 검토 순서**는 [확대 영역 계산 및 박스 일치도](selective_sam/zoom.py), [원본·확대 추론 및 결과 선택](selective_sam/infer_baseline.py), [학습 가중치 계산과 BCE 손실 적용](selective_sam/train_gate_baseline.py), [최종 선택기 임계값](checkpoints/iou_weighted/selection_policy.json)입니다.
+
+아래 명령은 [준비](#준비)에 나온 SAM·어댑터와 DeLiVER 테스트 manifest를 사용합니다. 두 개선을 함께 쓰려면 확대 모드와 새 선택기 경로를 모두 지정합니다.
+
+```bash
+python -m selective_sam.infer --split test --index 0 --target-index 0 --mode selective_zoom --gate-dir checkpoints/iou_weighted --output results/combined_example.png
+```
+
 ![Clean depth test example: RGB, depth, ground truth, original SAM, fusion, and selective masks](assets/examples/adapter_on.png)
 
 Clean depth 테스트 예시. 원본 SAM IoU 0.002 → 선택적 융합 0.982. 그림의 색상은 같은 RGB 프레임 위에 실제 예측 마스크를 표시한 것입니다.
